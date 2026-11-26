@@ -57,7 +57,22 @@ export const PedidosController = {
         if (alcance) filtro.$and = [alcance];
       }
       const pedidos = await PedidoModel.find(filtro).sort({ createdAt: -1 }).limit(q.length >= 2 ? 300 : 200);
-      res.json({ success: true, data: pedidos });
+      // Los 200 más recientes dejaban fuera pedidos de octubre aún por despachar
+      // o por facturar (Josué ya no podía marcar su salida): los abiertos van siempre.
+      const vistos = new Set(pedidos.map((p) => String(p._id)));
+      const abiertos = q.length >= 2 ? [] : await PedidoModel.find({
+        $and: [
+          filtro,
+          {
+            $or: [
+              { estado: { $in: ["enviado", "en_espera"] } },
+              { estado: "aprobado", "despacho.salidaAt": { $exists: false } },
+              { estado: "aprobado", facturacion: { $exists: false } },
+            ],
+          },
+        ],
+      }).sort({ createdAt: -1 });
+      res.json({ success: true, data: [...pedidos, ...abiertos.filter((p) => !vistos.has(String(p._id)))] });
     } catch (error) {
       next(error);
     }
