@@ -1,9 +1,10 @@
 import { PedidoModel, StockAlAprobar } from "../models/pedido.model";
 import { ErpService } from "./erp.service";
 import { cachedRead } from "./erpCache.service";
+import { SeparacionModel } from "../models/separacion.model";
 
 /** Inventario del ERP con respaldo en cache (nunca rompe si el túnel cae). */
-async function inventarioErp(): Promise<any[]> {
+export async function inventarioErp(): Promise<any[]> {
   const r = await cachedRead("inventario", () => ErpService.getInventario() as Promise<any[]>);
   return r.data;
 }
@@ -18,16 +19,21 @@ function key(codigo: string, bodega?: string): string {
  * FACTURAR, no al aprobar (el cliente puede tardar días en retirar):
  *  - enviado / en espera: siempre reservan.
  *  - aprobado sin facturar ni salir de bodega: reserva todo.
- *  - aprobado ya marcado facturado o con salidas: bodega factura en el ERP
- *    días después de despachar (el canguil: salió de bodega y el ERP seguía
- *    con las 325). Sigue apartando lo que el ERP todavía no baja desde que
- *    se aprobó — sin límite de tiempo: la reserva se libera sola cuando el
- *    ERP baja el stock, o cuando alguien confirma el descuento. Sin foto del
- *    stock al aprobar (pedidos viejos) ya no reserva, o se restaría dos
- *    veces (la lenteja).
+ *  - aprobado ya marcado facturado o con salidas: sigue apartando lo que el
+ *    ERP todavía no baja desde que se aprobó, o hasta que alguien confirme
+ *    el descuento. Sin foto del stock al aprobar (pedidos viejos) ya no
+ *    reserva, o se restaría dos veces (la lenteja).
+ *    · Facturado: máximo 48 h desde que se marcó. Medir "lo que bajó el ERP"
+ *      falla cuando entra mercadería (Quito: 0 → 500 por transferencia el
+ *      25-nov y las OP facturadas el 11-nov seguían apartando 160 lentejas).
+ *    · Solo salió de bodega (sin factura): sin límite; bodega factura días
+ *      después de despachar (el canguil: el ERP seguía con las 325).
  * Rechazados, anulados y rechazados por el cliente no reservan.
  */
+const ESPERA_FACTURA_MS = 48 * 60 * 60 * 1000;
+
 function filtroReserva() {
+  const desde = new Date(Date.now() - ESPERA_FACTURA_MS);
   return {
     $or: [
       { estado: { $in: ["enviado", "en_espera"] } },
@@ -42,9 +48,11 @@ function filtroReserva() {
         "stockAlAprobar.at": { $exists: true },
         erpDescontado: { $exists: false },
         $or: [
-          { facturacion: { $exists: true } },
-          { "despacho.salidaAt": { $exists: true } },
-          { "entregas.0": { $exists: true } },
+          { "facturacion.at": { $gte: desde } },
+          {
+            facturacion: { $exists: false },
+            $or: [{ "despacho.salidaAt": { $exists: true } }, { "entregas.0": { $exists: true } }],
+          },
         ],
       },
     ],
@@ -77,6 +85,21 @@ export interface ReservaPedido {
   cantidad: number;
   /** Ya marcada facturada o salida, pero el ERP aún no baja ese stock. */
   pendienteErp?: boolean;
+  /** No es una OP: mercadería separada para un traslado (p.ej. camión a Quito). */
+  separacion?: boolean;
+}
+
+/**
+ * Separaciones para traslado que siguen apartando.
+ * shortcut: vencen solas a los 3 días por si nadie confirma el egreso; si los
+ * camiones tardan más, subir el plazo o liberarlas al detectar el egreso en el ERP.
+ */
+const VIGENCIA_SEPARACION_MS = 3 * 24 * 60 * 60 * 1000;
+function separacionesActivas() {
+  return SeparacionModel.find({
+    liberada: { $exists: false },
+    createdAt: { $gte: new Date(Date.now() - VIGENCIA_SEPARACION_MS) },
+  }).sort({ createdAt: 1 });
 }
 
 /**
@@ -131,6 +154,18 @@ export async function reservasActivas(excluirId?: string, stockErp: Record<strin
       });
     }
   }
+  for (const s of await separacionesActivas()) {
+    const k = key(s.productoCodigo, s.bodega);
+    cantidades[k] = (cantidades[k] || 0) + s.cantidad;
+    (pedidos[k] ||= []).push({
+      id: String(s._id),
+      numero: `Traslado a ${s.destino}`,
+      estado: "separado",
+      clienteNombre: s.por,
+      cantidad: s.cantidad,
+      separacion: true,
+    });
+  }
   return { cantidades, pedidos };
 }
 
@@ -171,7 +206,7 @@ export async function conReservas<T extends { pro_codigo: string | number; bod_n
       ...row,
       reservado,
       disponible: Math.max(0, stock - reservado),
-      ...(conDetalle && reservado ? { reservadoPor: reservas.pedidos[k] } : {}),
+      ...(conDetalle ? { reservadoPor: reservas.pedidos[k] || [] } : {}),
     };
   });
 }
