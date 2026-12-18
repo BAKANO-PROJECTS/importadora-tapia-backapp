@@ -3,7 +3,8 @@ import mongoose from "mongoose";
 import { PedidoModel, claveLinea, entregadoPorLinea } from "../models/pedido.model";
 import { AuthRequest } from "../types/AuthRequest";
 import { esUrlCloudinaryPropia } from "../services/cloudinary.service";
-import { bodegaDeUsuario, pedidoEsDeBodega } from "../services/bodegaUsuario.service";
+import { corregirSalida, SALIDA_CAMBIO } from "../services/correccionDespacho.service";
+import { accesoDeUsuario, bodegaDeUsuario, pedidoEsDeBodega } from "../services/bodegaUsuario.service";
 
 /** Por qué un pedido no aprobado no se despacha (mensaje para bodega). */
 function motivoNoDespacha(estado: string): string {
@@ -82,6 +83,30 @@ export const DespachosController = {
     }
   },
 
+  async corregirSalida(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const id = String(req.params.id);
+      const pedido = mongoose.isValidObjectId(id) ? await PedidoModel.findById(id) : null;
+      if (!pedido) {
+        res.status(404).json({ success: false, message: "Pedido no encontrado" });
+        return;
+      }
+      const { roles, bodega } = await accesoDeUsuario(req.user);
+      if (!roles.includes("admin") && (!roles.includes("bodega") || !pedidoEsDeBodega(pedido.items, bodega))) {
+        res.status(403).json({ success: false, message: MSG_OTRA_BODEGA });
+        return;
+      }
+      const result = await corregirSalida(pedido, req.body || {}, req.user!.email, roles.includes("admin") ? null : bodega);
+      if (!result.data) {
+        res.status(result.status).json({ success: false, message: result.message });
+        return;
+      }
+      res.json({ success: true, data: result.data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   /**
    * Marca la salida de bodega de un pedido APROBADO. La hora la pone el
    * servidor (no editable). Si ya salió, solo actualiza fotos y observación.
@@ -119,6 +144,15 @@ export const DespachosController = {
 
       const obs = String(observacion || "").trim().slice(0, 500) || undefined;
       const yaSalio = pedido.despacho?.salidaAt;
+      // Un formulario de fotos abierto antes de la corrección nunca debe despachar el saldo.
+      const salidaAt = req.body?.salidaAt;
+      if ((salidaAt !== undefined && salidaAt !== yaSalio?.toISOString()) ||
+          (yaSalio && cantidades !== undefined) ||
+          (pedido.correccionesDespacho?.length && cantidades === undefined && !salidaAt)) {
+        res.status(409).json({ success: false, message: SALIDA_CAMBIO });
+        return;
+      }
+      pedido.$where = { estado: "aprobado", updatedAt: pedido.updatedAt };
       if (yaSalio) {
         // Ya salió todo: solo se corrigen fotos y observación de la última salida.
         pedido.set("despacho", { salidaAt: yaSalio, fotos: lista, observacion: obs, despachadoPor: pedido.despacho!.despachadoPor });
@@ -168,6 +202,10 @@ export const DespachosController = {
       await pedido.save();
       res.json({ success: true, data: pedido });
     } catch (error) {
+      if (error instanceof mongoose.Error.DocumentNotFoundError || error instanceof mongoose.Error.VersionError) {
+        res.status(409).json({ success: false, message: SALIDA_CAMBIO });
+        return;
+      }
       next(error);
     }
   },
