@@ -119,6 +119,13 @@ export interface IPedido extends Document {
   despacho?: { salidaAt: Date; fotos: string[]; observacion?: string; despachadoPor: string };
   /** Salidas de bodega cuando el cliente recibe por partes (la que completa el pedido llena `despacho`). */
   entregas?: EntregaPedido[];
+  correccionesDespacho?: {
+    at: Date;
+    por: string;
+    motivo: string;
+    anterior: EntregaPedido;
+    corregida: EntregaPedido;
+  }[];
   /** Historial de retrasos del despacho (el último es el vigente). */
   retrasos?: RetrasoDespacho[];
   observacion?: string;
@@ -142,6 +149,7 @@ export interface IPedido extends Document {
   erpDescontado?: { at: Date; por: string };
   estado: EstadoPedido;
   createdAt: Date;
+  updatedAt: Date;
 }
 
 const itemSchema = new Schema<PedidoItem>(
@@ -154,6 +162,29 @@ const itemSchema = new Schema<PedidoItem>(
     precioUnitario: { type: Number, required: true, min: 0 },
     subtotal: { type: Number, required: true, min: 0 },
     librasPorSaco: { type: Number, min: 0 },
+  },
+  { _id: false }
+);
+
+const entregaSchema = new Schema(
+  {
+    at: { type: Date, required: true },
+    por: { type: String, required: true },
+    cantidades: {
+      type: [
+        new Schema(
+          {
+            productoCodigo: { type: String, required: true },
+            bodega: { type: String },
+            cantidad: { type: Number, required: true, min: 0 },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
+    fotos: { type: [String], default: [] },
+    observacion: { type: String },
   },
   { _id: false }
 );
@@ -183,30 +214,16 @@ const pedidoSchema = new Schema<IPedido>(
       ),
       default: undefined,
     },
-    entregas: {
+    entregas: { type: [entregaSchema], default: undefined },
+    correccionesDespacho: {
       type: [
-        new Schema(
-          {
-            at: { type: Date, required: true },
-            por: { type: String, required: true },
-            cantidades: {
-              type: [
-                new Schema(
-                  {
-                    productoCodigo: { type: String, required: true },
-                    bodega: { type: String },
-                    cantidad: { type: Number, required: true, min: 0 },
-                  },
-                  { _id: false }
-                ),
-              ],
-              default: [],
-            },
-            fotos: { type: [String], default: [] },
-            observacion: { type: String },
-          },
-          { _id: false }
-        ),
+        new Schema({
+          at: { type: Date, required: true },
+          por: { type: String, required: true },
+          motivo: { type: String, required: true, maxlength: 500 },
+          anterior: { type: entregaSchema, required: true },
+          corregida: { type: entregaSchema, required: true },
+        }, { _id: false }),
       ],
       default: undefined,
     },
