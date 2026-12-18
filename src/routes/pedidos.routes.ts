@@ -34,6 +34,7 @@ pedidosRouter.patch("/:id/items", sinBodega, PedidosCambiosController.ajustar);
 pedidosRouter.patch("/:id/fotos", sinBodega, PedidosController.updateFotos);
 // Bodega marca la salida del pedido aprobado (hora del servidor + fotos).
 pedidosRouter.patch("/:id/despacho", permitirRoles("admin", "bodega"), DespachosController.marcarSalida);
+pedidosRouter.patch("/:id/despacho/correccion", permitirRoles("admin", "bodega"), DespachosController.corregirSalida);
 // Bodega registra que el pedido no sale hoy: nueva fecha y motivo.
 pedidosRouter.post("/:id/retraso", permitirRoles("admin", "bodega"), DespachosController.registrarRetraso);
 
